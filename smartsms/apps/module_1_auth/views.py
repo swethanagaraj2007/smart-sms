@@ -3,13 +3,14 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework_simplejwt.tokens import RefreshToken
+from django.db import transaction
 from django.utils import timezone
 from django.contrib.auth import authenticate
 import logging
 
-from .models import CustomUser, OTPVerification, UserLoginHistory
+from .models import CustomUser, OTPVerification, PendingRegistration, UserLoginHistory
 from .serializers import (
-    RegisterSerializer, LoginSerializer, OTPVerificationSerializer,
+    RegisterSerializer, LoginSerializer,
     ForgotPasswordSerializer, ResetPasswordSerializer, UserSerializer,
     UserUpdateSerializer, LoginHistorySerializer, ChangePasswordSerializer
 )
@@ -32,6 +33,9 @@ class AuthViewSet(viewsets.GenericViewSet):
     def register(self, request):
         """
         Register a new user.
+
+        First request sends an OTP to email and stores a pending registration.
+        Second request must include otp_code and registration_id to create the account.
         
         POST /api/register/
         {
@@ -39,124 +43,139 @@ class AuthViewSet(viewsets.GenericViewSet):
             "email": "user@example.com",
             "full_name": "John Doe",
             "password": "SecurePass123!",
-            "password_confirm": "SecurePass123!"
+            "password_confirm": "SecurePass123!",
+            "otp_code": "123456",
+            "registration_id": "uuid-here"
         }
         """
         serializer = RegisterSerializer(data=request.data)
         if serializer.is_valid():
-            user = serializer.save()
-            
-            # Generate and send OTP
-            otp_code = generate_otp()
-            expires_at = timezone.now() + timezone.timedelta(minutes=5)
-            
-            OTPVerification.objects.create(
-                user=user,
-                otp_code=otp_code,
-                expires_at=expires_at,
-                purpose='registration'
-            )
-            
-            # Simulate sending OTP (in production, use SMS gateway)
-            logger.info(f"OTP for {user.phone}: {otp_code}")
-            print(f"\n{'='*50}")
-            print(f"OTP for registration: {otp_code}")
-            print(f"Valid for 5 minutes")
-            print(f"{'='*50}\n")
-            
+            data = serializer.validated_data
+            otp_code = (data.get('otp_code') or '').strip()
+            registration_id = data.get('registration_id')
+            password = data.get('password')
+            password_confirm = data.get('password_confirm')
+            email = data.get('email')
+            full_name = data.get('full_name')
+
+            if not otp_code:
+                phone = data.get('phone') or serializer._generate_unique_phone()
+                expires_at = timezone.now() + timezone.timedelta(minutes=5)
+                PendingRegistration.objects.filter(email=email).delete()
+                PendingRegistration.objects.filter(phone=phone).delete()
+                pending = PendingRegistration.objects.create(
+                    email=email,
+                    phone=phone,
+                    full_name=full_name,
+                    otp_code=generate_otp(),
+                    expires_at=expires_at,
+                )
+
+                logger.info(f"Registration OTP sent to {email}: {pending.otp_code}")
+                send_otp_email(email, pending.otp_code, full_name)
+
+                return Response(
+                    {
+                        "message": "OTP sent to your email. Submit the same details with otp_code to create the account.",
+                        "registration_pending": True,
+                        "registration_id": str(pending.id),
+                        "email": email,
+                        "phone": phone,
+                    },
+                    status=status.HTTP_202_ACCEPTED,
+                )
+
+            if not registration_id:
+                return Response(
+                    {"error": "registration_id is required when otp_code is provided."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            try:
+                pending = PendingRegistration.objects.get(id=registration_id)
+            except PendingRegistration.DoesNotExist:
+                return Response(
+                    {"error": "Pending registration not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            if pending.is_expired():
+                pending.delete()
+                return Response(
+                    {"error": "OTP has expired. Request a new one."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if pending.attempts >= pending.max_attempts:
+                return Response(
+                    {"error": "Maximum OTP verification attempts exceeded."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            phone = data.get('phone') or pending.phone
+
+            if pending.email != email or pending.full_name != full_name or (request.data.get('phone') and pending.phone != request.data.get('phone')):
+                return Response(
+                    {"error": "Registration details do not match the pending request."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if pending.otp_code != otp_code:
+                pending.attempts += 1
+                pending.save(update_fields=['attempts', 'updated_at'])
+                remaining_attempts = pending.max_attempts - pending.attempts
+                return Response(
+                    {
+                        "error": "Invalid OTP.",
+                        "remaining_attempts": remaining_attempts,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if password != password_confirm:
+                return Response(
+                    {"error": "Passwords do not match."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if CustomUser.objects.filter(email=email).exists():
+                return Response(
+                    {"error": "Email already registered."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if CustomUser.objects.filter(phone=phone).exists():
+                return Response(
+                    {"error": "Phone number already registered."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            with transaction.atomic():
+                user = CustomUser.objects.create(
+                    phone=phone,
+                    email=email,
+                    full_name=full_name,
+                    is_phone_verified=True,
+                )
+                user.set_password(password)
+                user.save()
+                pending.delete()
+
+            refresh = RefreshToken.for_user(user)
+
+            logger.info(f"Registration completed for {user.phone} using email OTP")
+
             return Response(
                 {
-                    "message": "Registration successful. Please verify your phone with OTP.",
-                    "phone": user.phone,
-                    "otp_sent_to": user.phone,
-                    "user_id": str(user.id),
+                    "message": "Registration successful.",
+                    "user": UserSerializer(user).data,
+                    "access": str(refresh.access_token),
+                    "refresh": str(refresh),
                 },
-                status=status.HTTP_201_CREATED
+                status=status.HTTP_201_CREATED,
             )
         
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-    
-    @action(detail=False, methods=['post'], permission_classes=[AllowAny])
-    def verify_otp(self, request):
-        """
-        Verify OTP for registration or phone verification.
-        
-        POST /api/verify-otp/
-        {
-            "user_id": "uuid-here",
-            "otp_code": "123456"
-        }
-        """
-        user_id = request.data.get('user_id')
-        otp_code = request.data.get('otp_code')
-        
-        if not user_id or not otp_code:
-            return Response(
-                {"error": "user_id and otp_code are required."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        try:
-            user = CustomUser.objects.get(id=user_id)
-        except CustomUser.DoesNotExist:
-            return Response(
-                {"error": "User not found."},
-                status=status.HTTP_404_NOT_FOUND
-            )
-        
-        try:
-            otp_obj = OTPVerification.objects.get(user=user, otp_code=otp_code)
-        except OTPVerification.DoesNotExist:
-            return Response(
-                {"error": "Invalid OTP."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        # Check if OTP is expired
-        if otp_obj.is_expired():
-            return Response(
-                {"error": "OTP has expired. Request a new one."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        # Check max attempts
-        if otp_obj.attempts >= otp_obj.max_attempts:
-            return Response(
-                {"error": "Maximum OTP verification attempts exceeded."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        # Verify OTP
-        if otp_obj.otp_code == otp_code:
-            otp_obj.is_verified = True
-            otp_obj.verified_at = timezone.now()
-            otp_obj.save()
-            
-            # Mark phone as verified
-            user.is_phone_verified = True
-            user.save()
-            
-            logger.info(f"Phone verified for user: {user.phone}")
-            
-            return Response(
-                {
-                    "message": "Phone verified successfully.",
-                    "user": UserSerializer(user).data,
-                },
-                status=status.HTTP_200_OK
-            )
-        else:
-            otp_obj.attempts += 1
-            otp_obj.save()
-            
-            remaining_attempts = otp_obj.max_attempts - otp_obj.attempts
-            return Response(
-                {
-                    "error": "Invalid OTP.",
-                    "remaining_attempts": remaining_attempts,
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
     
     @action(detail=False, methods=['post'], permission_classes=[AllowAny])
     def login(self, request):
@@ -173,17 +192,15 @@ class AuthViewSet(viewsets.GenericViewSet):
         serializer = LoginSerializer(data=request.data)
         if serializer.is_valid():
             user = serializer.validated_data['user']
-            
-            # TODO: Implement OTP verification in production
-            # For now, skip phone verification to allow testing
-            # if not user.is_phone_verified:
-            #     return Response(
-            #         {
-            #             "error": "Phone number not verified. Please verify with OTP first.",
-            #             "user_id": str(user.id),
-            #         },
-            #         status=status.HTTP_403_FORBIDDEN
-            #     )
+
+            if not user.is_phone_verified:
+                return Response(
+                    {
+                        "error": "Phone number not verified. Please complete registration OTP first.",
+                        "user_id": str(user.id),
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
             
             # Record login history
             ip_address = self.get_client_ip(request)

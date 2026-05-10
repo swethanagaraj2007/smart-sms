@@ -3,7 +3,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import CustomUser, OTPVerification, UserLoginHistory
+from .models import CustomUser, OTPVerification, PendingRegistration, UserLoginHistory
 
 
 class AuthModelTests(TestCase):
@@ -22,7 +22,7 @@ class AuthModelTests(TestCase):
 
 
 class AuthAPITests(APITestCase):
-    def test_register_creates_user_and_otp(self):
+    def test_register_requests_otp_before_creating_user(self):
         response = self.client.post(
             "/api/auth/register/",
             {
@@ -34,30 +34,28 @@ class AuthAPITests(APITestCase):
             },
         )
 
-        assert response.status_code == status.HTTP_201_CREATED
-        user = CustomUser.objects.get(phone="+919876543220")
-        assert OTPVerification.objects.filter(user=user, purpose="registration").exists()
+        assert response.status_code == status.HTTP_202_ACCEPTED
+        pending = PendingRegistration.objects.get(email="newuser@example.com")
+        assert pending.email == "newuser@example.com"
+        assert pending.otp_code
 
-    def test_verify_otp_marks_phone_verified(self):
-        user = CustomUser.objects.create(phone="9876543221", email="otp@example.com", full_name="OTP User")
-        user.set_password("StrongPass123!")
-        user.save()
-
-        OTPVerification.objects.create(
-            user=user,
-            otp_code="111222",
-            purpose="registration",
-            expires_at=timezone.now() + timezone.timedelta(minutes=5),
+        confirm_response = self.client.post(
+            "/api/auth/register/",
+            {
+                "phone": "+919876543220",
+                "email": "newuser@example.com",
+                "full_name": "New User",
+                "password": "StrongPass123!",
+                "password_confirm": "StrongPass123!",
+                "registration_id": str(pending.id),
+                "otp_code": pending.otp_code,
+            },
         )
 
-        response = self.client.post(
-            "/api/auth/verify_otp/",
-            {"user_id": str(user.id), "otp_code": "111222"},
-        )
-
-        assert response.status_code == status.HTTP_200_OK
-        user.refresh_from_db()
+        assert confirm_response.status_code == status.HTTP_201_CREATED
+        user = CustomUser.objects.get(email="newuser@example.com")
         assert user.is_phone_verified is True
+        assert not PendingRegistration.objects.filter(id=pending.id).exists()
 
     def test_login_requires_verified_phone(self):
         user = CustomUser.objects.create(phone="9876543222", email="login1@example.com", full_name="Login User")

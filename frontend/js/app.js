@@ -37,6 +37,7 @@ const state = {
   },
   emergencyContacts: [],
   activeSosId: '',
+  pendingRegistration: null,
   sosLongPressTimer: null,
   sosHoldProgressTimer: null,
   sosCountdownTimer: null,
@@ -80,6 +81,11 @@ function cacheElements() {
   els.signupPassword = document.getElementById('signupPassword');
   els.passwordStrengthBar = document.getElementById('passwordStrengthBar');
   els.passwordStrengthText = document.getElementById('passwordStrengthText');
+  els.signupOtpGroup = document.getElementById('signupOtpGroup');
+  els.signupOtpInput = document.getElementById('signupOtpInput');
+  els.signupRegistrationId = document.getElementById('signupRegistrationId');
+  els.signupSubmitBtn = document.getElementById('signupSubmitBtn');
+  els.signupOtpHint = document.getElementById('signupOtpHint');
 
   els.conversationSearch = document.getElementById('conversationSearch');
   els.conversationItems = document.getElementById('conversationItems');
@@ -283,6 +289,44 @@ function refreshSettingsLabels() {
 
   if (els.privacyStatus) {
     els.privacyStatus.textContent = state.settings.privacyMode === 'contacts-only' ? 'Contacts only' : 'Everyone';
+  }
+}
+
+function resetSignupOtpFlow() {
+  state.pendingRegistration = null;
+  if (els.signupOtpGroup) {
+    els.signupOtpGroup.classList.add('hidden');
+  }
+  if (els.signupOtpInput) {
+    els.signupOtpInput.value = '';
+  }
+  if (els.signupRegistrationId) {
+    els.signupRegistrationId.value = '';
+  }
+  if (els.signupSubmitBtn) {
+    els.signupSubmitBtn.textContent = 'Create Account';
+  }
+  if (els.signupOtpHint) {
+    els.signupOtpHint.textContent = 'We will email you an OTP after the first submit.';
+  }
+}
+
+function beginSignupOtpFlow(registrationId, message) {
+  state.pendingRegistration = { registrationId };
+  if (els.signupOtpGroup) {
+    els.signupOtpGroup.classList.remove('hidden');
+  }
+  if (els.signupRegistrationId) {
+    els.signupRegistrationId.value = registrationId;
+  }
+  if (els.signupSubmitBtn) {
+    els.signupSubmitBtn.textContent = 'Verify & Create Account';
+  }
+  if (els.signupOtpHint) {
+    els.signupOtpHint.textContent = message || 'Enter the OTP sent to your email to finish creating the account.';
+  }
+  if (els.signupOtpInput) {
+    els.signupOtpInput.focus();
   }
 }
 
@@ -1043,11 +1087,27 @@ async function onSignupSubmit(event) {
     return;
   }
 
+  if (state.pendingRegistration?.registrationId) {
+    values.registration_id = state.pendingRegistration.registrationId;
+    values.otp_code = (values.otp_code || '').trim();
+    if (!values.otp_code) {
+      alert('Enter the OTP sent to your email.');
+      return;
+    }
+  }
+
   const result = await signupUser(values);
   console.log('Signup result:', result);
   
   if (result.ok) {
-    alert('Account created! Please verify with OTP');
+    if (result.requiresOtp) {
+      beginSignupOtpFlow(result.registration_id, result.message);
+      alert('OTP sent to your email. Enter it to create your account.');
+      return;
+    }
+
+    resetSignupOtpFlow();
+    alert('Account created successfully.');
     state.currentUser = result.user || { name: values.name, email: values.email, phone: values.phone || '' };
     hydrateProfileFromStorage();
     syncUserProfileUI();
@@ -1259,8 +1319,14 @@ function bindEvents() {
     }
   }, 2300);
 
-  els.gotoSignupBtn.addEventListener('click', () => setScreen('signup'));
-  els.gotoLoginBtn.addEventListener('click', () => setScreen('login'));
+  els.gotoSignupBtn.addEventListener('click', () => {
+    resetSignupOtpFlow();
+    setScreen('signup');
+  });
+  els.gotoLoginBtn.addEventListener('click', () => {
+    resetSignupOtpFlow();
+    setScreen('login');
+  });
 
   els.loginForm.addEventListener('submit', onLoginSubmit);
   els.signupForm.addEventListener('submit', onSignupSubmit);

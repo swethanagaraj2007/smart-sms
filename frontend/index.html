@@ -136,7 +136,15 @@
               <label class="field-label">Confirm password</label>
               <input class="input-field" type="password" name="password_confirm" placeholder="Confirm password" required />
 
-              <button type="submit" class="primary-btn w-full">Create Account</button>
+              <input type="hidden" id="signupRegistrationId" name="registration_id" />
+
+              <div id="signupOtpGroup" class="hidden space-y-2">
+                <label class="field-label">Email OTP</label>
+                <input id="signupOtpInput" class="input-field" type="text" name="otp_code" inputmode="numeric" maxlength="6" placeholder="Enter the 6-digit OTP" />
+                <p id="signupOtpHint" class="text-xs text-slate-400">We will email you an OTP after the first submit.</p>
+              </div>
+
+              <button type="submit" id="signupSubmitBtn" class="primary-btn w-full">Create Account</button>
               <button type="button" id="gotoLoginBtn" class="secondary-link w-full text-center">Back to login</button>
             </form>
           </div>

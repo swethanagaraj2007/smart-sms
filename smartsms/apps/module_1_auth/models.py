@@ -124,6 +124,43 @@ class OTPVerification(models.Model):
         return not self.is_expired() and self.attempts < self.max_attempts
 
 
+class PendingRegistration(models.Model):
+    """
+    Stores registration data until the OTP sent to email is verified.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    email = models.EmailField()
+    phone = models.CharField(max_length=15)
+    full_name = models.CharField(max_length=255)
+    otp_code = models.CharField(max_length=6)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    expires_at = models.DateTimeField()
+    attempts = models.IntegerField(default=0)
+    max_attempts = models.IntegerField(default=5)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['email']),
+            models.Index(fields=['phone']),
+            models.Index(fields=['otp_code']),
+            models.Index(fields=['-created_at']),
+        ]
+
+    def __str__(self):
+        return f"Pending registration for {self.email}"
+
+    def is_expired(self):
+        from django.utils import timezone
+
+        return timezone.now() > self.expires_at
+
+    def is_valid_for_verification(self):
+        return not self.is_expired() and self.attempts < self.max_attempts
+
+
 class UserLoginHistory(models.Model):
     """
     Model to track user login history for security monitoring.

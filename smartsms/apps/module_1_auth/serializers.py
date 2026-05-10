@@ -6,7 +6,7 @@ from datetime import timedelta
 import random
 import re
 
-from .models import CustomUser, OTPVerification, UserLoginHistory
+from .models import CustomUser, OTPVerification, PendingRegistration, UserLoginHistory
 
 
 class PhoneNumberValidator:
@@ -63,6 +63,14 @@ class RegisterSerializer(serializers.ModelSerializer):
         write_only=True,
         required=True,
     )
+    registration_id = serializers.UUIDField(required=False, allow_null=True)
+    otp_code = serializers.CharField(
+        write_only=True,
+        required=False,
+        allow_blank=True,
+        max_length=6,
+        min_length=6,
+    )
     phone = serializers.CharField(
         validators=[PhoneNumberValidator()],
         required=False,
@@ -71,7 +79,15 @@ class RegisterSerializer(serializers.ModelSerializer):
     
     class Meta:
         model = CustomUser
-        fields = ['phone', 'email', 'full_name', 'password', 'password_confirm']
+        fields = [
+            'phone',
+            'email',
+            'full_name',
+            'password',
+            'password_confirm',
+            'registration_id',
+            'otp_code',
+        ]
         extra_kwargs = {
             'full_name': {'required': True},
             'email': {'required': True},
@@ -106,21 +122,14 @@ class RegisterSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"password": "Passwords do not match."}
             )
-        return attrs
-    
-    def create(self, validated_data):
-        """Create user and hash password."""
-        validated_data.pop('password_confirm')
-        password = validated_data.pop('password')
 
-        if not validated_data.get('phone'):
-            validated_data['phone'] = self._generate_unique_phone()
-        
-        user = CustomUser.objects.create(**validated_data)
-        user.set_password(password)
-        user.save()
-        
-        return user
+        otp_code = (attrs.get('otp_code') or '').strip()
+        registration_id = attrs.get('registration_id')
+        if otp_code and not registration_id:
+            raise serializers.ValidationError(
+                {"registration_id": "registration_id is required when otp_code is provided."}
+            )
+        return attrs
 
 
 class LoginSerializer(serializers.Serializer):
@@ -178,6 +187,12 @@ class OTPVerificationSerializer(serializers.ModelSerializer):
                 "OTP must contain only digits."
             )
         return value
+
+
+class PendingRegistrationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PendingRegistration
+        fields = ['id', 'email', 'phone', 'full_name', 'otp_code', 'expires_at', 'attempts', 'max_attempts']
 
 
 class ForgotPasswordSerializer(serializers.Serializer):

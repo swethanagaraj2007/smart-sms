@@ -65,27 +65,63 @@ export async function loginUser(payload) {
 export async function signupUser(payload) {
   try {
     console.log('🔄 Signing up...');
+    const requestBody = {
+      phone: payload.phone,
+      email: payload.email,
+      full_name: payload.name,
+      password: payload.password,
+      password_confirm: payload.password_confirm || payload.password,
+    };
+
+    const otpCode = (payload.otp_code || '').trim();
+    if (otpCode) {
+      requestBody.otp_code = otpCode;
+    }
+
+    const registrationId = (payload.registration_id || '').trim();
+    if (registrationId) {
+      requestBody.registration_id = registrationId;
+    }
+
     const response = await fetchWithTimeout(`${API_BASE_URL}/auth/register/`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        phone: payload.phone,
-        email: payload.email,
-        full_name: payload.name,
-        password: payload.password,
-        password_confirm: payload.password,
-      }),
+      body: JSON.stringify(requestBody),
     });
 
     if (response.ok) {
       const data = await response.json();
+      if (data.registration_pending) {
+        console.log('✅ OTP requested successfully');
+        return {
+          ok: true,
+          requiresOtp: true,
+          registration_id: data.registration_id,
+          message: data.message,
+        };
+      }
+
+      if (data.access) {
+        authToken = data.access;
+        localStorage.setItem('authToken', authToken);
+      }
+
       console.log('✅ Signup successful');
       return {
         ok: true,
-        user: { id: data.user_id, name: payload.name, phone: payload.phone, email: payload.email },
-        user_id: data.user_id,
+        requiresOtp: false,
+        user: data.user
+          ? {
+              id: data.user.id,
+              name: data.user.full_name || data.user.name || payload.name,
+              phone: data.user.phone,
+              email: data.user.email,
+            }
+          : { id: data.user_id, name: payload.name, phone: payload.phone, email: payload.email },
+        access: data.access,
+        refresh: data.refresh,
       };
     } else {
       const error = await response.json();

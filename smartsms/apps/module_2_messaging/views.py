@@ -22,8 +22,8 @@ class SMSMessageViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def _user_identifier(self, user):
-        """Use email-first identifier so users can chat by contact email."""
-        return (user.email or user.phone or '').strip()
+        """Use the user's phone as the canonical message identity."""
+        return (user.phone or user.email or '').strip()
     
     def get_queryset(self):
         """Filter messages by current user"""

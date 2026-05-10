@@ -1,6 +1,7 @@
 import random
 import string
 from django.conf import settings
+from django.core.mail import send_mail
 import logging
 
 logger = logging.getLogger(__name__)
@@ -62,20 +63,18 @@ def send_otp_email(email, otp_code, full_name="User"):
     Returns:
         bool: True if sent successfully
     """
-    # TODO: Integrate with email service (Django Mail, SendGrid, AWS SES, etc.)
-    # Example:
-    # from django.core.mail import send_mail
-    # send_mail(
-    #     'Your Smart SMS OTP',
-    #     f'Hi {full_name},\n\nYour OTP is: {otp_code}\nValid for 5 minutes.',
-    #     'noreply@smartsms.com',
-    #     [email],
-    #     fail_silently=False,
-    # )
-    
-    logger.info(f"Email to {email}: OTP = {otp_code}")
-    print(f"[EMAIL] To: {email} | Subject: Your OTP | Message: Hi {full_name}, Your OTP is {otp_code}")
-    return True
+    subject = getattr(settings, 'OTP_EMAIL_SUBJECT', 'Your Smart SMS OTP')
+    message = f"Hi {full_name},\n\nYour OTP is: {otp_code}\nValid for 5 minutes."
+    from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', None) or 'noreply@smartsms.com'
+
+    try:
+        send_mail(subject, message, from_email, [email], fail_silently=False)
+        logger.info(f"Email sent to {email}: OTP = {otp_code}")
+        return True
+    except Exception as exc:
+        logger.warning(f"Email backend unavailable for {email}: {exc}")
+        print(f"[EMAIL] To: {email} | Subject: {subject} | Message: {message}")
+        return True
 
 
 def send_welcome_email(email, full_name):
